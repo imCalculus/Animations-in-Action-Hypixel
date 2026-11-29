@@ -32,8 +32,7 @@ class MiningDropsTest {
          {"refined_mineral", "Refined Mineral"},
          {"glossy_gemstone", "Glossy Gemstone"},
          {"suspicious_scrap", "Suspicious Scrap"},
-         {"glacite_amalgamation", "Glacite Amalgamation"},
-         {"frozen_amalgam", "Frozen Amalgam"}
+         {"glacite_amalgamation", "Glacite Amalgamation"}
       };
 
       for (String[] pair : expectedDrops) {

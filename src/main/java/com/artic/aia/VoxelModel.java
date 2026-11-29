@@ -2,9 +2,9 @@ package com.artic.aia;
 
 import java.util.ArrayList;
 import java.util.Comparator;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.render.TextureSetup;
 import org.joml.Matrix3x2f;
@@ -12,7 +12,7 @@ import org.joml.Matrix3x2f;
 final class VoxelModel {
    private static final int N = 16;
    private static final int DEPTH = 3;
-   private static final Map<String, VoxelModel> CACHE = new HashMap<>();
+   private static final Map<String, VoxelModel> CACHE = new ConcurrentHashMap<>();
    private final boolean[][] solid = new boolean[N][N];
    private final int[][] rgb = new int[N][N];
 

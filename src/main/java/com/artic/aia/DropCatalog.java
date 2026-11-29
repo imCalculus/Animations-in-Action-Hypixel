@@ -223,6 +223,70 @@ public final class DropCatalog {
       return ROWS.get(c);
    }
 
+   public static List<DropCatalog.Row> search(String query) {
+      build();
+      if (query == null) {
+         return new ArrayList<>();
+      } else {
+         String q = query.trim().toLowerCase();
+         if (q.isEmpty()) {
+            return new ArrayList<>();
+         } else {
+            String[] tokens = q.split("\\s+");
+            List<DropCatalog.Row> out = new ArrayList<>();
+
+            for (Category c : Category.values()) {
+               if (c != Category.GENERAL) {
+                  List<DropCatalog.Row> catMatches = new ArrayList<>();
+
+                  for (DropCatalog.Row row : rows(c)) {
+                     if (!row.isHeader() && matchesRow(c, row, tokens)) {
+                        catMatches.add(row);
+                     }
+                  }
+
+                  if (!catMatches.isEmpty()) {
+                     out.add(new DropCatalog.Row(c.title + " (" + catMatches.size() + ")", null, true));
+                     out.addAll(catMatches);
+                  }
+               }
+            }
+
+            return out;
+         }
+      }
+   }
+
+   private static boolean matchesRow(Category c, DropCatalog.Row row, String[] tokens) {
+      String catTitle = c.title.toLowerCase();
+      String catEnum = c.name().toLowerCase();
+      String rowLabel = row.label != null ? row.label.toLowerCase() : "";
+      String rowSummary = row.summary != null ? row.summary.toLowerCase() : "";
+
+      for (String tok : tokens) {
+         if (!tok.isEmpty()) {
+            boolean tokMatched = catTitle.contains(tok) || catEnum.contains(tok) || rowLabel.contains(tok) || rowSummary.contains(tok);
+            if (!tokMatched) {
+               for (DropEntry m : row.members) {
+                  if (m.name.toLowerCase().contains(tok)
+                     || m.id.toLowerCase().contains(tok)
+                     || (m.section != null && m.section.toLowerCase().contains(tok))
+                     || (m.group != null && m.group.toLowerCase().contains(tok))) {
+                     tokMatched = true;
+                     break;
+                  }
+               }
+            }
+
+            if (!tokMatched) {
+               return false;
+            }
+         }
+      }
+
+      return true;
+   }
+
    public static List<DropEntry> byCategory(Category c) {
       build();
       return BY_CAT.get(c);

@@ -66,7 +66,7 @@ public class ChatDetector {
       }
    }
 
-   void handle(String formatted) {
+   synchronized void handle(String formatted) {
       String plain = CODES.matcher(formatted).replaceAll("").trim();
       plain = RNG_METER_PREFIX.matcher(plain).replaceFirst("").trim();
       if (AIAConfig.debug) {

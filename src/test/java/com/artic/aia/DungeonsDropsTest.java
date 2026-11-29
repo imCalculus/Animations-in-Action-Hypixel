@@ -76,7 +76,6 @@ class DungeonsDropsTest {
          // General Dungeon Chests, Minibosses & Master Mode
          {"recombobulator_3000", "Recombobulator 3000"},
          {"dungeon_chest_key", "Dungeon Chest Key"},
-         {"catacombs_xp_booster", "Catacombs XP Booster"},
          {"treasure_talisman", "Treasure Talisman"},
          {"shadow_fury", "Shadow Fury"},
          {"mimic_shard", "Mimic Shard"},

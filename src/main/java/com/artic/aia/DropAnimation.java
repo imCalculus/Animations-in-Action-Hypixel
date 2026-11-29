@@ -11,7 +11,9 @@ public class DropAnimation {
    final DropEntry entry;
    final String name;
    final Rarity rarity;
-   final Visual visual;
+   volatile Visual visual;
+   volatile boolean inventoryResolved;
+   int invTicksChecked;
    final float dur;
    long startMs = -1L;
    private static final int SPIKES = 26;
@@ -131,8 +133,9 @@ public class DropAnimation {
 
       if (pop > 0.02F) {
          float angle = t * AIAConfig.spinSpeed;
-         if (this.visual != null) {
-            this.visual.draw(ctx, cx, cy, S * pop, angle);
+         Visual vis = this.visual;
+         if (vis != null) {
+            vis.draw(ctx, cx, cy, S * pop, angle);
             ctx.nextStratum();
          }
 
@@ -159,7 +162,7 @@ public class DropAnimation {
          ctx.nextStratum();
       }
 
-      if (AIAConfig.flash) {
+      if (AIAConfig.flash && AIAConfig.flashIntensity > 0.0F) {
          float f;
          if (t < flashIn) {
             f = t / flashIn;
@@ -173,7 +176,7 @@ public class DropAnimation {
             f = 0.0F;
          }
 
-         int fa = (int)(clamp01(f) * 0.92F * 255.0F);
+         int fa = (int)(clamp01(f) * clamp01(AIAConfig.flashIntensity) * 255.0F);
          if (fa > 0) {
             ctx.fill(0, 0, w, h, fa << 24 | 0xFFFFFF);
             ctx.nextStratum();

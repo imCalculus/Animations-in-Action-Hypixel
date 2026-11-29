@@ -86,13 +86,26 @@ public final class ItemLook {
    }
 
    public static String urlFromValue(String base64) {
-      try {
-         String json = new String(Base64.getDecoder().decode(base64.trim()), StandardCharsets.UTF_8);
-         JsonObject o = JsonParser.parseString(json).getAsJsonObject();
-         return o.getAsJsonObject("textures").getAsJsonObject("SKIN").get("url").getAsString();
-      } catch (Throwable t) {
-         AIAConfig.log("could not read skull texture url: " + t);
+      if (base64 == null) {
          return null;
+      } else {
+         try {
+            String clean = base64.replaceAll("\\s+", "").replace('-', '+').replace('_', '/');
+            if (clean.isEmpty()) {
+               return null;
+            }
+
+            while (clean.length() % 4 != 0) {
+               clean = clean + "=";
+            }
+
+            String json = new String(Base64.getDecoder().decode(clean), StandardCharsets.UTF_8);
+            JsonObject o = JsonParser.parseString(json).getAsJsonObject();
+            return o.getAsJsonObject("textures").getAsJsonObject("SKIN").get("url").getAsString();
+         } catch (Throwable t) {
+            AIAConfig.log("could not read skull texture url: " + t);
+            return null;
+         }
       }
    }
 

@@ -8,6 +8,7 @@ import java.util.function.Consumer;
 import java.util.function.Supplier;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.client.input.CharacterEvent;
 import net.minecraft.client.input.KeyEvent;
 import net.minecraft.client.input.MouseButtonEvent;
 import net.minecraft.client.resources.sounds.SimpleSoundInstance;
@@ -22,6 +23,8 @@ public class ConfigScreen extends Screen {
    private static final int ROW_H = 26;
    private static final int RB_W = 80;
    private static final int TB_W = 34;
+   private static final int REPLAY_W = 42;
+   private static final int DEL_W = 14;
    private static final int FLAKES = 90;
    private static final int SL_W = 100;
    private static final int C_TEXT = -1378305;
@@ -29,6 +32,7 @@ public class ConfigScreen extends Screen {
    private static final int C_ICE = -7351297;
    private static final int C_ACCENT = -11549705;
    private static final Identifier CLICK = Identifier.fromNamespaceAndPath("minecraft", "ui.button.click");
+   private final Screen parent;
    private final Category[] cats = Category.values();
    private final List<ConfigScreen.Setting> settings = new ArrayList<>();
    private final float[] fx = new float[FLAKES];
@@ -46,12 +50,48 @@ public class ConfigScreen extends Screen {
    private float scrollTarget;
    private long lastNanos = System.nanoTime();
    private GuiGraphicsExtractor g;
+   private String searchQuery = "";
+   private boolean searchFocused;
+   private boolean searchSelectAll;
+   private List<DropCatalog.Row> cachedSearchRows = new ArrayList<>();
+   private String cachedSearchKey = null;
+   private boolean showingHistory;
 
    public ConfigScreen() {
+      this(null, false);
+   }
+
+   public ConfigScreen(Screen parent) {
+      this(parent, false);
+   }
+
+   public ConfigScreen(Screen parent, boolean startInHistory) {
       super(Component.literal("Animation in Action"));
+      this.parent = parent;
+      this.showingHistory = startInHistory;
       this.settings.add(new ConfigScreen.Heading("Animation"));
       this.settings.add(new ConfigScreen.Toggle("Animations enabled", () -> AIAConfig.master, v -> AIAConfig.master = v));
-      this.settings.add(new ConfigScreen.Toggle("Screen flash", () -> AIAConfig.flash, v -> AIAConfig.flash = v));
+      this.settings.add(new ConfigScreen.Toggle("Screen flash", () -> AIAConfig.flash, v -> {
+         AIAConfig.flash = v;
+         if (v && AIAConfig.flashIntensity <= 0.0F) {
+            AIAConfig.flashIntensity = 0.35F;
+         }
+      }));
+      this.settings.add(
+         new ConfigScreen.Slider(
+            "Flash intensity",
+            0.0F,
+            100.0F,
+            5.0F,
+            "%",
+            () -> AIAConfig.flash ? Math.round(AIAConfig.flashIntensity * 100.0F) * 1.0F : 0.0F,
+            v -> {
+               float pct = Math.max(0.0F, Math.min(1.0F, v / 100.0F));
+               AIAConfig.flashIntensity = pct;
+               AIAConfig.flash = pct > 0.0F;
+            }
+         )
+      );
       this.settings.add(new ConfigScreen.Toggle("Dim background", () -> AIAConfig.dim, v -> AIAConfig.dim = v));
       this.settings.add(new ConfigScreen.Slider("Animation length", 3.0F, 10.0F, 0.5F, "s", () -> AIAConfig.durationSec, v -> AIAConfig.durationSec = v));
       this.settings.add(new ConfigScreen.Slider("Item size", 3.0F, 12.0F, 0.5F, "", () -> AIAConfig.size, v -> AIAConfig.size = v));
@@ -59,34 +99,54 @@ public class ConfigScreen extends Screen {
       this.settings.add(new ConfigScreen.Slider("Ray intensity", 0.2F, 2.0F, 0.1F, "x", () -> AIAConfig.rayIntensity, v -> AIAConfig.rayIntensity = v));
       this.settings
          .add(new ConfigScreen.Slider("Queue limit", 1.0F, 10.0F, 1.0F, "", () -> (float)AIAConfig.queueLimit, v -> AIAConfig.queueLimit = Math.round(v)));
-      this.settings.add(new ConfigScreen.Action("Preview a random drop", "Play", new Runnable() {
-         @Override
-         public void run() {
-            List<DropEntry> pool = new ArrayList<>();
+      this.settings.add(new ConfigScreen.Action("Preview a random drop", "Play", () -> {
+         List<DropEntry> pool = new ArrayList<>();
 
-            for (DropEntry d : DropCatalog.ALL) {
-               if (!d.generic) {
-                  pool.add(d);
-               }
+         for (DropEntry d : DropCatalog.ALL) {
+            if (!d.generic) {
+               pool.add(d);
             }
+         }
 
+         if (!pool.isEmpty()) {
             DropEntry dx = pool.get(ConfigScreen.this.rnd.nextInt(pool.size()));
             AnimationManager.INSTANCE.submit(dx, dx.name, dx.effectiveDefault(), true);
          }
       }));
+      this.settings.add(new ConfigScreen.Action("Saved drop history", "Open", this::openHistoryView));
+      this.settings.add(new ConfigScreen.Toggle("Compact hourly drops (e.g. 30x)", () -> AIAConfig.compactHistory, v -> AIAConfig.compactHistory = v));
       this.settings.add(new ConfigScreen.Heading("Sound"));
       this.settings.add(new ConfigScreen.Toggle("Play sound", () -> AIAConfig.sound, v -> AIAConfig.sound = v));
       this.settings.add(new ConfigScreen.Slider("Sound volume", 0.0F, 1.0F, 0.05F, "", () -> AIAConfig.volume, v -> AIAConfig.volume = v));
-      this.settings.add(new ConfigScreen.Action("Test the sound", "Play", new Runnable() {
-         @Override
-         public void run() {
-            SoundPlayer.play(Rarity.LEGENDARY);
-         }
-      }));
+      this.settings.add(new ConfigScreen.Action("Test the sound", "Play", () -> SoundPlayer.play(Rarity.LEGENDARY)));
       this.settings.add(new ConfigScreen.Heading("Detection & display"));
       this.settings.add(new ConfigScreen.Toggle("Show over open menus", () -> AIAConfig.aboveGui, v -> AIAConfig.aboveGui = v));
+      this.settings.add(new ConfigScreen.Toggle("Esc dismisses active reveal", () -> AIAConfig.escDismiss, v -> AIAConfig.escDismiss = v));
       this.settings.add(new ConfigScreen.Toggle("Strict anti-spoof check", () -> AIAConfig.strict, v -> AIAConfig.strict = v));
       this.settings.add(new ConfigScreen.Toggle("Debug: log chat lines", () -> AIAConfig.debug, v -> AIAConfig.debug = v));
+   }
+
+   public void openHistoryView() {
+      this.showingHistory = true;
+      this.searchQuery = "";
+      this.searchFocused = false;
+      this.searchSelectAll = false;
+      this.scroll = this.scrollTarget = 0.0F;
+      this.dragging = -1;
+   }
+
+   private boolean isSearching() {
+      return !this.searchQuery.trim().isEmpty();
+   }
+
+   private List<DropCatalog.Row> activeSearchRows() {
+      String q = this.searchQuery.trim();
+      if (!q.equals(this.cachedSearchKey)) {
+         this.cachedSearchKey = q;
+         this.cachedSearchRows = DropCatalog.search(q);
+      }
+
+      return this.cachedSearchRows;
    }
 
    private int cX() {
@@ -110,7 +170,13 @@ public class ConfigScreen extends Screen {
    }
 
    private int rowCount() {
-      return this.tab == 0 ? this.settings.size() : DropCatalog.rows(this.cats[this.tab]).size();
+      if (this.isSearching()) {
+         return this.activeSearchRows().size();
+      } else if (this.showingHistory) {
+         return DropHistory.size();
+      } else {
+         return this.tab == 0 ? this.settings.size() : DropCatalog.rows(this.cats[this.tab]).size();
+      }
    }
 
    private float maxScroll() {
@@ -127,6 +193,31 @@ public class ConfigScreen extends Screen {
 
    private int sliderX() {
       return this.rowRight() - 8 - 40 - SL_W;
+   }
+
+   private int headerSwitchX() {
+      return this.px + this.pw - 24 - 6 - 26;
+   }
+
+   private int headerEnabledLeft() {
+      return this.headerSwitchX() - this.sw("Enabled") - 4;
+   }
+
+   private int historyBtnW() {
+      return 54;
+   }
+
+   private int historyBtnX() {
+      return this.headerEnabledLeft() - 6 - this.historyBtnW();
+   }
+
+   private int searchBoxX() {
+      float scale = this.pw < 430 ? 1.1F : 1.25F;
+      return this.px + 24 + Math.round((float)this.sw("Animation in Action") * scale) + 8;
+   }
+
+   private int searchBoxW() {
+      return Math.max(64, this.historyBtnX() - 5 - this.searchBoxX());
    }
 
    private static boolean in(int mx, int my, int x, int y, int w, int h) {
@@ -165,6 +256,13 @@ public class ConfigScreen extends Screen {
    }
 
    @Override
+   public void onClose() {
+      if (this.minecraft != null) {
+         this.minecraft.gui.setScreen(this.parent);
+      }
+   }
+
+   @Override
    public boolean isPauseScreen() {
       return false;
    }
@@ -179,7 +277,9 @@ public class ConfigScreen extends Screen {
    }
 
    private void click() {
-      this.minecraft.getSoundManager().play(SimpleSoundInstance.forUI(SoundEvent.createVariableRangeEvent(CLICK), 1.0F, 1.0F));
+      if (this.minecraft != null) {
+         this.minecraft.getSoundManager().play(SimpleSoundInstance.forUI(SoundEvent.createVariableRangeEvent(CLICK), 1.0F, 1.0F));
+      }
    }
 
    @Override
@@ -220,30 +320,87 @@ public class ConfigScreen extends Screen {
          i++;
       }
 
-      this.drawSnowflake(this.px + 14, this.py + 15, 5, C_TEXT);
+      this.drawSnowflake(this.px + 13, this.py + 15, 5, C_TEXT);
       String title = "Animation in Action";
+      float tScale = this.pw < 430 ? 1.1F : 1.25F;
       Matrix3x2fStack ms = this.g.pose();
       ms.pushMatrix();
-      ms.translate((float)(this.px + 26), (float)(this.py + 8));
-      ms.scale(1.5F, 1.5F);
+      ms.translate((float)(this.px + 24), (float)(this.py + 10));
+      ms.scale(tScale, tScale);
       this.str(title, 0.0F, 0.0F, C_TEXT);
       ms.popMatrix();
+
+      // Search box in header
+      int sbx = this.searchBoxX();
+      int sbw = this.searchBoxW();
+      int sby = this.py + 8;
+      int sbh = 14;
+      boolean sbHov = in(mx, my, sbx, sby, sbw, sbh);
+      int sbBorder = this.searchFocused ? -6628097 : (sbHov ? -8277057 : -12558972);
+      this.rect(sbx - 1, sby - 1, sbx + sbw + 1, sby + sbh + 1, sbBorder);
+      this.rect(sbx, sby, sbx + sbw, sby + sbh, -15853016);
+      int maxTextW = sbw - (this.searchQuery.isEmpty() ? 8 : 18);
+      if (this.searchQuery.isEmpty() && !this.searchFocused) {
+         String phText = this.font.plainSubstrByWidth("Search drops...", Math.max(16, maxTextW));
+         this.str(phText, (float)(sbx + 4), (float)(sby + 3), C_DIM);
+      } else {
+         String shown = this.trimToTail(this.searchQuery, Math.max(12, maxTextW - 6));
+         if (this.searchSelectAll && !shown.isEmpty()) {
+            this.rect(sbx + 3, sby + 2, sbx + 4 + this.sw(shown), sby + sbh - 2, 1430550783);
+         }
+
+         String cursor = this.searchFocused && (System.currentTimeMillis() / 500L & 1L) == 0L ? "|" : "";
+         this.str(shown + cursor, (float)(sbx + 4), (float)(sby + 3), -1);
+      }
+
+      if (!this.searchQuery.isEmpty()) {
+         int cxBtn = sbx + sbw - 12;
+         boolean clrHov = in(mx, my, cxBtn, sby + 1, 11, 12);
+         this.str("x", (float)(cxBtn + 3), (float)(sby + 3), clrHov ? -1 : C_ICE);
+      }
+
+      // History button in header
+      int hbx = this.historyBtnX();
+      int hbw = this.historyBtnW();
+      int histCount = DropHistory.size();
+      String histLabel = histCount > 0 ? "Hist (" + Math.min(100, histCount) + ")" : "History";
+      boolean histActive = this.showingHistory && !this.isSearching();
+      boolean histHov = in(mx, my, hbx, sby, hbw, sbh);
+      this.drawBtn(hbx, sby, hbw, sbh, histLabel, histActive ? -1 : C_ICE, histHov || histActive);
+
+      // Close & Master switch
       boolean hov = in(mx, my, this.px + this.pw - 24, this.py + 7, 16, 16);
       this.rect(this.px + this.pw - 24, this.py + 7, this.px + this.pw - 8, this.py + 23, hov ? -2075307 : 1442840575);
       this.str("x", (float)(this.px + this.pw - 18), (float)(this.py + 11), -1);
-      int sx = this.px + this.pw - 24 - 8 - 26;
-      this.drawSwitch(sx, this.py + 11, AIAConfig.master);
+      int sx = this.headerSwitchX();
+      this.drawSwitch(sx, this.py + 9, AIAConfig.master);
       String lab = "Enabled";
-      this.str(lab, (float)(sx - this.sw(lab) - 5), (float)(this.py + 13), C_TEXT);
+      this.str(lab, (float)this.headerEnabledLeft(), (float)(this.py + 11), C_TEXT);
+   }
+
+   private String trimToTail(String s, int maxWidth) {
+      if (this.sw(s) <= maxWidth) {
+         return s;
+      } else {
+         for (int i = 1; i < s.length(); i++) {
+            String sub = s.substring(i);
+            if (this.sw(sub) <= maxWidth) {
+               return sub;
+            }
+         }
+
+         return "";
+      }
    }
 
    private void drawSidebar(int mx, int my) {
       this.rect(this.px + 3, this.py + HEADER_H + 3, this.px + SIDE_W + 1, this.py + this.ph - 3, 1711607327);
       int th = this.tabH();
+      boolean dimSelection = this.isSearching() || this.showingHistory;
 
       for (int i = 0; i < this.cats.length; i++) {
          int ty = this.py + HEADER_H + 6 + i * th;
-         boolean sel = i == this.tab;
+         boolean sel = !dimSelection && i == this.tab;
          boolean hov = in(mx, my, this.px + 4, ty, 108, th - 1);
          if (sel) {
             this.grad(this.px + 4, ty, this.px + SIDE_W, ty + th - 1, -13664320, -14854513);
@@ -266,20 +423,17 @@ public class ConfigScreen extends Screen {
    private void drawContent(int mx, int my) {
       int cx = this.cX();
       int cw = this.cW();
+      int top = this.listTop();
+      int bottom = this.listBottom();
+      int by = this.py + HEADER_H + 6;
       Matrix3x2fStack ms = this.g.pose();
-      ms.pushMatrix();
-      ms.translate((float)cx, (float)(this.py + HEADER_H + 8));
-      ms.scale(1.25F, 1.25F);
-      this.str(this.cats[this.tab].title, 0.0F, 0.0F, C_TEXT);
-      ms.popMatrix();
-      if (this.tab == 0) {
-         this.str("How animations look and trigger", (float)cx, (float)(this.py + HEADER_H + 21), C_ICE);
-      } else {
-         List<DropCatalog.Row> list = DropCatalog.rows(this.cats[this.tab]);
+
+      if (this.isSearching()) {
+         List<DropCatalog.Row> results = this.activeSearchRows();
          int on = 0;
          int total = 0;
 
-         for (DropCatalog.Row r : list) {
+         for (DropCatalog.Row r : results) {
             if (!r.isHeader()) {
                total++;
                if (r.enabled()) {
@@ -288,22 +442,96 @@ public class ConfigScreen extends Screen {
             }
          }
 
-         this.str(on + "/" + total + " animations enabled  -  click a row to toggle, rarity to cycle", (float)cx, (float)(this.py + HEADER_H + 21), C_ICE);
-         int by = this.py + HEADER_H + 6;
-         this.drawBtn(this.rowRight() - 124 - 4, by, 62, 13, "Enable all", C_TEXT, in(mx, my, this.rowRight() - 124 - 4, by, 62, 13));
-         this.drawBtn(this.rowRight() - 62, by, 62, 13, "Disable all", C_TEXT, in(mx, my, this.rowRight() - 62, by, 62, 13));
-      }
+         ms.pushMatrix();
+         ms.translate((float)cx, (float)(this.py + HEADER_H + 8));
+         ms.scale(1.25F, 1.25F);
+         this.str("Search Results", 0.0F, 0.0F, C_TEXT);
+         ms.popMatrix();
+         String sub = this.font.plainSubstrByWidth(
+            on + "/" + total + " matches enabled  -  click row to toggle, Esc to clear",
+            cw - 4
+         );
+         this.str(sub, (float)cx, (float)(this.py + HEADER_H + 21), C_ICE);
+         if (total > 0) {
+            this.drawBtn(this.rowRight() - 124 - 4, by, 62, 13, "Enable all", C_TEXT, in(mx, my, this.rowRight() - 124 - 4, by, 62, 13));
+            this.drawBtn(this.rowRight() - 62, by, 62, 13, "Disable all", C_TEXT, in(mx, my, this.rowRight() - 62, by, 62, 13));
+         }
 
-      int top = this.listTop();
-      int bottom = this.listBottom();
-      this.g.enableScissor(cx - 2, top, cx + cw, bottom);
-      if (this.tab == 0) {
-         this.drawSettingRows(mx, my, top, bottom);
+         this.g.enableScissor(cx - 2, top, cx + cw, bottom);
+         if (results.isEmpty()) {
+            String emptyMsg = "No drops match \"" + this.font.plainSubstrByWidth(this.searchQuery.trim(), 140) + "\"";
+            this.str(emptyMsg, (float)(cx + (cw - this.sw(emptyMsg)) / 2), (float)(top + (bottom - top) / 2 - 6), C_DIM);
+         } else {
+            this.drawDropRowsList(results, mx, my, top, bottom);
+         }
+
+         this.g.disableScissor();
+      } else if (this.showingHistory) {
+         List<DropHistory.RecordEntry> hist = DropHistory.snapshot();
+         ms.pushMatrix();
+         ms.translate((float)cx, (float)(this.py + HEADER_H + 8));
+         ms.scale(1.25F, 1.25F);
+         this.str("Saved Drop History", 0.0F, 0.0F, C_TEXT);
+         ms.popMatrix();
+         String sub = hist.size() + "/100 saved  -  Replay or click x to remove";
+         this.str(this.font.plainSubstrByWidth(sub, cw - 4), (float)cx, (float)(this.py + HEADER_H + 21), C_ICE);
+         int backX = this.rowRight() - 42;
+         int clrX = backX - 4 - 44;
+         int cmpX = clrX - 4 - 76;
+         String cmpLbl = "Compact: " + (AIAConfig.compactHistory ? "ON" : "OFF");
+         this.drawBtn(cmpX, by, 76, 13, cmpLbl, AIAConfig.compactHistory ? -1 : C_DIM, in(mx, my, cmpX, by, 76, 13));
+         this.drawBtn(clrX, by, 44, 13, "Clear", C_TEXT, in(mx, my, clrX, by, 44, 13));
+         this.drawBtn(backX, by, 42, 13, "Back", C_TEXT, in(mx, my, backX, by, 42, 13));
+
+         this.g.enableScissor(cx - 2, top, cx + cw, bottom);
+         if (hist.isEmpty()) {
+            String line1 = "No rare drops saved in history yet.";
+            String line2 = "SkyBlock drops save here (up to 100) and compact same drops per hour.";
+            int midY = top + (bottom - top) / 2;
+            this.str(line1, (float)(cx + (cw - this.sw(line1)) / 2), (float)(midY - 10), C_TEXT);
+            this.str(this.font.plainSubstrByWidth(line2, cw - 8), (float)(cx + Math.max(0, (cw - this.sw(line2)) / 2)), (float)(midY + 4), C_DIM);
+         } else {
+            this.drawHistoryRows(hist, mx, my, top, bottom);
+         }
+
+         this.g.disableScissor();
       } else {
-         this.drawDropRows(mx, my, top, bottom);
+         ms.pushMatrix();
+         ms.translate((float)cx, (float)(this.py + HEADER_H + 8));
+         ms.scale(1.25F, 1.25F);
+         this.str(this.cats[this.tab].title, 0.0F, 0.0F, C_TEXT);
+         ms.popMatrix();
+         if (this.tab == 0) {
+            this.str("How animations look and trigger  -  Ctrl+F to search drops", (float)cx, (float)(this.py + HEADER_H + 21), C_ICE);
+         } else {
+            List<DropCatalog.Row> list = DropCatalog.rows(this.cats[this.tab]);
+            int on = 0;
+            int total = 0;
+
+            for (DropCatalog.Row r : list) {
+               if (!r.isHeader()) {
+                  total++;
+                  if (r.enabled()) {
+                     on++;
+                  }
+               }
+            }
+
+            this.str(on + "/" + total + " animations enabled  -  click a row to toggle, rarity to cycle", (float)cx, (float)(this.py + HEADER_H + 21), C_ICE);
+            this.drawBtn(this.rowRight() - 124 - 4, by, 62, 13, "Enable all", C_TEXT, in(mx, my, this.rowRight() - 124 - 4, by, 62, 13));
+            this.drawBtn(this.rowRight() - 62, by, 62, 13, "Disable all", C_TEXT, in(mx, my, this.rowRight() - 62, by, 62, 13));
+         }
+
+         this.g.enableScissor(cx - 2, top, cx + cw, bottom);
+         if (this.tab == 0) {
+            this.drawSettingRows(mx, my, top, bottom);
+         } else {
+            this.drawDropRowsList(DropCatalog.rows(this.cats[this.tab]), mx, my, top, bottom);
+         }
+
+         this.g.disableScissor();
       }
 
-      this.g.disableScissor();
       float mxs = this.maxScroll();
       if (mxs > 0.0F) {
          int h = bottom - top;
@@ -314,8 +542,43 @@ public class ConfigScreen extends Screen {
       }
    }
 
-   private void drawDropRows(int mx, int my, int top, int bottom) {
-      List<DropCatalog.Row> list = DropCatalog.rows(this.cats[this.tab]);
+   private void drawHistoryRows(List<DropHistory.RecordEntry> hist, int mx, int my, int top, int bottom) {
+      int cx = this.cX();
+      int cw = this.cW();
+
+      for (int i = 0; i < hist.size(); i++) {
+         int y = this.rowY(i);
+         if (y + ROW_H >= top && y <= bottom) {
+            DropHistory.RecordEntry h = hist.get(i);
+            boolean hov = in(mx, my, cx, y, cw - 6, 24) && my >= top && my < bottom;
+            this.rect(cx, y, this.rowRight(), y + ROW_H - 2, hov ? 1090519039 : ((i & 1) == 0 ? 654311423 : 352321535));
+            if (h.entry != null) {
+               this.drawRowIcon(h.entry, cx + 8, y + 4);
+            } else {
+               this.g.item(LegacyItems.stackById("nether_star"), cx + 8, y + 4);
+            }
+
+            int delX = this.rowRight() - DEL_W - 4;
+            int repX = delX - REPLAY_W - 4;
+            String rarTxt = h.rarity.label;
+            int rarW = this.sw(rarTxt);
+            int rarX = repX - rarW - 8;
+            int textW = Math.max(40, rarX - (cx + 30) - 6);
+            int nameCol = 0xFF000000 | h.rarity.primary;
+            this.str(this.font.plainSubstrByWidth(h.displayTitle(), textW), (float)(cx + 30), (float)(y + 3), nameCol);
+            String meta = h.categoryTitle() + "  -  " + h.timeFormatted;
+            this.str(this.font.plainSubstrByWidth(meta, textW), (float)(cx + 30), (float)(y + 13), -7362876);
+            this.str(rarTxt, (float)rarX, (float)(y + 8), nameCol);
+            this.drawBtn(repX, y + 5, REPLAY_W, 14, "Replay", C_TEXT, in(mx, my, repX, y + 5, REPLAY_W, 14));
+            boolean delHov = in(mx, my, delX, y + 5, DEL_W, 14);
+            this.rect(delX - 1, y + 4, delX + DEL_W + 1, y + 20, delHov ? -2075307 : -9455376);
+            this.rect(delX, y + 5, delX + DEL_W, y + 19, delHov ? -4118744 : -15254476);
+            this.str("x", (float)(delX + 4), (float)(y + 8), -1);
+         }
+      }
+   }
+
+   private void drawDropRowsList(List<DropCatalog.Row> list, int mx, int my, int top, int bottom) {
       int cx = this.cX();
       int cw = this.cW();
 
@@ -462,8 +725,130 @@ public class ConfigScreen extends Screen {
    }
 
    @Override
+   public boolean charTyped(CharacterEvent event) {
+      if (this.searchFocused && event.isAllowedChatCharacter()) {
+         if (this.searchSelectAll) {
+            this.searchQuery = "";
+            this.searchSelectAll = false;
+         }
+
+         String ch = event.codepointAsString();
+         if (this.searchQuery.length() + ch.length() <= 48) {
+            this.searchQuery = this.searchQuery + ch;
+            this.scroll = this.scrollTarget = 0.0F;
+         }
+
+         return true;
+      } else {
+         return super.charTyped(event);
+      }
+   }
+
+   private boolean handleScrollKeys(KeyEvent event) {
+      int k = event.key();
+      if (k == 265) {
+         // Up
+         this.scrollTarget -= (float)ROW_H * 1.5F;
+         return true;
+      } else if (k == 264) {
+         // Down
+         this.scrollTarget += (float)ROW_H * 1.5F;
+         return true;
+      } else if (k == 266) {
+         // Page Up
+         this.scrollTarget -= (float)(this.listBottom() - this.listTop() - ROW_H);
+         return true;
+      } else if (k == 267) {
+         // Page Down
+         this.scrollTarget += (float)(this.listBottom() - this.listTop() - ROW_H);
+         return true;
+      } else if (k == 268 && !this.searchFocused) {
+         // Home
+         this.scrollTarget = 0.0F;
+         return true;
+      } else if (k == 269 && !this.searchFocused) {
+         // End
+         this.scrollTarget = this.maxScroll();
+         return true;
+      } else {
+         return false;
+      }
+   }
+
+   @Override
    public boolean keyPressed(KeyEvent event) {
-      if (AnimationInAction.openKey != null && AnimationInAction.openKey.matches(event)) {
+      if (event.isEscape()) {
+         if (AIAConfig.escDismiss && AnimationManager.INSTANCE.dismissCurrent()) {
+            return true;
+         } else if (!this.searchQuery.isEmpty() || this.searchFocused) {
+            this.searchQuery = "";
+            this.searchFocused = false;
+            this.searchSelectAll = false;
+            this.scroll = this.scrollTarget = 0.0F;
+            return true;
+         } else if (this.showingHistory) {
+            this.showingHistory = false;
+            this.scroll = this.scrollTarget = 0.0F;
+            return true;
+         } else {
+            this.onClose();
+            return true;
+         }
+      } else if (event.hasControlDownWithQuirk() && event.key() == 70) {
+         // Ctrl+F focuses search bar
+         this.searchFocused = true;
+         this.searchSelectAll = !this.searchQuery.isEmpty();
+         return true;
+      } else if (this.handleScrollKeys(event)) {
+         return true;
+      } else if (this.searchFocused) {
+         if (event.isSelectAll()) {
+            this.searchSelectAll = !this.searchQuery.isEmpty();
+            return true;
+         } else if (event.isPaste() && this.minecraft != null) {
+            String clip = this.minecraft.keyboardHandler.getClipboard();
+            if (clip != null && !clip.isEmpty()) {
+               String clean = clip.replace('\r', ' ').replace('\n', ' ').trim();
+               if (this.searchSelectAll) {
+                  this.searchQuery = "";
+                  this.searchSelectAll = false;
+               }
+
+               int remain = Math.max(0, 48 - this.searchQuery.length());
+               if (remain > 0) {
+                  this.searchQuery = this.searchQuery + (clean.length() > remain ? clean.substring(0, remain) : clean);
+                  this.scroll = this.scrollTarget = 0.0F;
+               }
+            }
+
+            return true;
+         } else if (event.key() == 259) {
+            // Backspace
+            if (this.searchSelectAll || event.hasControlDownWithQuirk()) {
+               this.searchQuery = "";
+               this.searchSelectAll = false;
+            } else if (!this.searchQuery.isEmpty()) {
+               this.searchQuery = this.searchQuery.substring(0, this.searchQuery.length() - 1);
+            }
+
+            this.scroll = this.scrollTarget = 0.0F;
+            return true;
+         } else if (event.key() == 261) {
+            // Delete
+            this.searchQuery = "";
+            this.searchSelectAll = false;
+            this.scroll = this.scrollTarget = 0.0F;
+            return true;
+         } else if (event.isConfirmation()) {
+            this.searchFocused = false;
+            this.searchSelectAll = false;
+            return true;
+         } else {
+            return true;
+         }
+      } else if (AnimationInAction.skipKey != null && AnimationInAction.skipKey.matches(event) && AnimationManager.INSTANCE.dismissCurrent()) {
+         return true;
+      } else if (AnimationInAction.openKey != null && AnimationInAction.openKey.matches(event)) {
          this.onClose();
          return true;
       } else {
@@ -476,11 +861,46 @@ public class ConfigScreen extends Screen {
       int mx = (int)event.x();
       int my = (int)event.y();
       int button = event.button();
-      if (in(mx, my, this.px + this.pw - 24, this.py + 7, 16, 16)) {
+      int sbx = this.searchBoxX();
+      int sbw = this.searchBoxW();
+      int sby = this.py + 8;
+
+      if (!this.searchQuery.isEmpty() && in(mx, my, sbx + sbw - 12, sby + 1, 11, 12)) {
+         this.click();
+         this.searchQuery = "";
+         this.searchSelectAll = false;
+         this.scroll = this.scrollTarget = 0.0F;
+         return true;
+      }
+
+      if (in(mx, my, sbx, sby, sbw, 14)) {
+         this.searchFocused = true;
+         this.searchSelectAll = false;
+         if (button == 1) {
+            this.searchQuery = "";
+            this.scroll = this.scrollTarget = 0.0F;
+         }
+
+         return true;
+      }
+
+      this.searchFocused = false;
+      this.searchSelectAll = false;
+
+      if (in(mx, my, this.historyBtnX(), sby, this.historyBtnW(), 14)) {
+         this.click();
+         if (this.showingHistory && !this.isSearching()) {
+            this.showingHistory = false;
+         } else {
+            this.openHistoryView();
+         }
+
+         return true;
+      } else if (in(mx, my, this.px + this.pw - 24, this.py + 7, 16, 16)) {
          this.click();
          this.onClose();
          return true;
-      } else if (in(mx, my, this.px + this.pw - 24 - 8 - 26, this.py + 11, 26, 12)) {
+      } else if (in(mx, my, this.headerSwitchX(), this.py + 9, 26, 12)) {
          this.click();
          AIAConfig.master = !AIAConfig.master;
          return true;
@@ -489,20 +909,68 @@ public class ConfigScreen extends Screen {
 
          for (int i = 0; i < this.cats.length; i++) {
             if (in(mx, my, this.px + 4, this.py + HEADER_H + 6 + i * th, 108, th - 1)) {
-               if (this.tab != i) {
-                  this.tab = i;
-                  this.scroll = this.scrollTarget = 0.0F;
-                  this.dragging = -1;
-               }
-
+               this.tab = i;
+               this.showingHistory = false;
+               this.searchQuery = "";
+               this.scroll = this.scrollTarget = 0.0F;
+               this.dragging = -1;
                this.click();
                return true;
             }
          }
 
-         if (this.tab != 0) {
+         int by = this.py + HEADER_H + 6;
+         if (this.isSearching()) {
+            List<DropCatalog.Row> results = this.activeSearchRows();
+            if (!results.isEmpty()) {
+               if (in(mx, my, this.rowRight() - 124 - 4, by, 62, 13)) {
+                  for (DropCatalog.Row r : results) {
+                     if (!r.isHeader()) {
+                        r.setEnabled(true);
+                     }
+                  }
+
+                  this.click();
+                  return true;
+               }
+
+               if (in(mx, my, this.rowRight() - 62, by, 62, 13)) {
+                  for (DropCatalog.Row r : results) {
+                     if (!r.isHeader()) {
+                        r.setEnabled(false);
+                     }
+                  }
+
+                  this.click();
+                  return true;
+               }
+            }
+         } else if (this.showingHistory) {
+            int backX = this.rowRight() - 42;
+            int clrX = backX - 4 - 44;
+            int cmpX = clrX - 4 - 76;
+            if (in(mx, my, cmpX, by, 76, 13)) {
+               AIAConfig.compactHistory = !AIAConfig.compactHistory;
+               AIAConfig.save();
+               this.click();
+               return true;
+            }
+
+            if (in(mx, my, clrX, by, 44, 13)) {
+               DropHistory.clear();
+               this.scroll = this.scrollTarget = 0.0F;
+               this.click();
+               return true;
+            }
+
+            if (in(mx, my, backX, by, 42, 13)) {
+               this.showingHistory = false;
+               this.scroll = this.scrollTarget = 0.0F;
+               this.click();
+               return true;
+            }
+         } else if (this.tab != 0) {
             List<DropCatalog.Row> list = DropCatalog.rows(this.cats[this.tab]);
-            int by = this.py + HEADER_H + 6;
             if (in(mx, my, this.rowRight() - 124 - 4, by, 62, 13)) {
                for (DropCatalog.Row r : list) {
                   r.setEnabled(true);
@@ -526,7 +994,23 @@ public class ConfigScreen extends Screen {
             int idx = (my - this.listTop() + (int)this.scroll) / ROW_H;
             if (idx >= 0 && idx < this.rowCount()) {
                int y = this.rowY(idx);
-               if (this.tab == 0) {
+               if (this.isSearching()) {
+                  this.handleDropRowClick(this.activeSearchRows().get(idx), mx, my, y, button);
+               } else if (this.showingHistory) {
+                  List<DropHistory.RecordEntry> hist = DropHistory.snapshot();
+                  if (idx < hist.size()) {
+                     DropHistory.RecordEntry h = hist.get(idx);
+                     int delX = this.rowRight() - DEL_W - 4;
+                     int repX = delX - REPLAY_W - 4;
+                     if (in(mx, my, delX, y + 5, DEL_W, 14)) {
+                        this.click();
+                        DropHistory.removeAt(idx);
+                     } else if (in(mx, my, repX, y + 5, REPLAY_W, 14) || doubleClick) {
+                        this.click();
+                        AnimationManager.INSTANCE.submit(h.entry, h.name, h.rarity, true);
+                     }
+                  }
+               } else if (this.tab == 0) {
                   ConfigScreen.Setting s = this.settings.get(idx);
                   if (s instanceof ConfigScreen.Toggle t) {
                      t.set.accept(!t.get.getAsBoolean());
@@ -544,24 +1028,7 @@ public class ConfigScreen extends Screen {
                      }
                   }
                } else {
-                  DropCatalog.Row row = DropCatalog.rows(this.cats[this.tab]).get(idx);
-                  if (row.isHeader()) {
-                     return true;
-                  }
-
-                  int tbX = this.rowRight() - TB_W - 4;
-                  int rbX = tbX - RB_W - 4;
-                  if (in(mx, my, tbX, y + 5, TB_W, 14)) {
-                     this.click();
-                     DropEntry t = row.previewTarget();
-                     AnimationManager.INSTANCE.submit(t, t.name, t.effectiveDefault(), true);
-                  } else if (in(mx, my, rbX, y + 5, RB_W, 14)) {
-                     this.click();
-                     row.cycleRarity(button != 1);
-                  } else {
-                     this.click();
-                     row.setEnabled(!row.enabled());
-                  }
+                  this.handleDropRowClick(DropCatalog.rows(this.cats[this.tab]).get(idx), mx, my, y, button);
                }
 
                return true;
@@ -570,6 +1037,24 @@ public class ConfigScreen extends Screen {
             }
          } else {
             return super.mouseClicked(event, doubleClick);
+         }
+      }
+   }
+
+   private void handleDropRowClick(DropCatalog.Row row, int mx, int my, int y, int button) {
+      if (!row.isHeader()) {
+         int tbX = this.rowRight() - TB_W - 4;
+         int rbX = tbX - RB_W - 4;
+         if (in(mx, my, tbX, y + 5, TB_W, 14)) {
+            this.click();
+            DropEntry t = row.previewTarget();
+            AnimationManager.INSTANCE.submit(t, t.name, t.effectiveDefault(), true);
+         } else if (in(mx, my, rbX, y + 5, RB_W, 14)) {
+            this.click();
+            row.cycleRarity(button != 1);
+         } else {
+            this.click();
+            row.setEnabled(!row.enabled());
          }
       }
    }
@@ -583,7 +1068,12 @@ public class ConfigScreen extends Screen {
 
    @Override
    public boolean mouseDragged(MouseButtonEvent event, double deltaX, double deltaY) {
-      if (this.tab == 0 && this.dragging >= 0 && this.dragging < this.settings.size() && this.settings.get(this.dragging) instanceof ConfigScreen.Slider) {
+      if (!this.isSearching()
+         && !this.showingHistory
+         && this.tab == 0
+         && this.dragging >= 0
+         && this.dragging < this.settings.size()
+         && this.settings.get(this.dragging) instanceof ConfigScreen.Slider) {
          this.applySlider((ConfigScreen.Slider)this.settings.get(this.dragging), (int)event.x());
          return true;
       } else {

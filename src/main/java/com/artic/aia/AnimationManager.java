@@ -2,7 +2,6 @@ package com.artic.aia;
 
 import com.mojang.authlib.properties.Property;
 import java.util.Collection;
-import java.util.Iterator;
 import java.util.LinkedList;
 import net.minecraft.ChatFormatting;
 import net.minecraft.client.Minecraft;
@@ -16,9 +15,8 @@ public class AnimationManager {
    public static final AnimationManager INSTANCE = new AnimationManager();
    public static final long BURST_WINDOW_MS = 150L;
    private static final int MAX_WAIT_TICKS = 10;
-   private final LinkedList<AnimationManager.Pending> pending = new LinkedList<>();
    private final LinkedList<DropAnimation> queue = new LinkedList<>();
-   private DropAnimation current;
+   private volatile DropAnimation current;
    private long burstStartMs = -1L;
    private int warmIdx;
    private int warmTick;
@@ -27,16 +25,24 @@ public class AnimationManager {
       this.submit(entry, name, rarity, immediate, System.currentTimeMillis());
    }
 
-   public void submit(DropEntry entry, String name, Rarity rarity, boolean immediate, long nowMs) {
+   public synchronized void submit(DropEntry entry, String name, Rarity rarity, boolean immediate, long nowMs) {
       Rarity resolvedRarity = rarity != null ? rarity : (entry != null ? entry.effectiveDefault() : Rarity.COMMON);
-      AnimationManager.Pending p = new AnimationManager.Pending(entry, name, resolvedRarity);
-      DropAnimation incoming = this.build(p);
+      if (!immediate) {
+         DropHistory.record(entry, name, resolvedRarity, nowMs);
+      }
+
+      DropAnimation incoming = this.build(entry, name, resolvedRarity);
 
       if (this.current != null && this.current.finished(nowMs)) {
          this.current = null;
       }
 
-      if (this.current == null) {
+      if (immediate) {
+         incoming.startMs = nowMs;
+         this.current = incoming;
+         this.burstStartMs = -1L;
+         SoundPlayer.play(this.current.rarity);
+      } else if (this.current == null) {
          incoming.startMs = nowMs;
          this.current = incoming;
          this.burstStartMs = nowMs;
@@ -103,16 +109,37 @@ public class AnimationManager {
       return 3;
    }
 
-   public DropAnimation current() {
+   public synchronized DropAnimation current() {
       return this.current;
    }
 
-   public int queueSize() {
+   public synchronized boolean isPlaying() {
+      return this.current != null && !this.current.finished(System.currentTimeMillis());
+   }
+
+   public boolean dismissCurrent() {
+      return this.dismissCurrent(System.currentTimeMillis());
+   }
+
+   public synchronized boolean dismissCurrent(long nowMs) {
+      if (this.current != null && !this.current.finished(nowMs)) {
+         this.current = null;
+         this.burstStartMs = -1L;
+         SoundPlayer.stopCurrent();
+         return true;
+      } else {
+         if (this.current != null) {
+            this.current = null;
+         }
+         return false;
+      }
+   }
+
+   public synchronized int queueSize() {
       return this.queue.size();
    }
 
-   public void reset() {
-      this.pending.clear();
+   public synchronized void reset() {
       this.queue.clear();
       this.current = null;
       this.burstStartMs = -1L;
@@ -124,14 +151,15 @@ public class AnimationManager {
       }
    }
 
-   private DropAnimation build(AnimationManager.Pending p) {
-      DropEntry e = p.entry;
+   private DropAnimation build(DropEntry e, String name, Rarity rarity) {
       ItemLook look = e != null ? e.look : null;
       Visual visual = null;
+      boolean fromInv = false;
       if (e != null && e.preferInventory) {
-         ItemStack st = this.findInInventory(p);
+         ItemStack st = this.findInInventory(e, name);
          if (st != null) {
             visual = fromStack(st);
+            fromInv = true;
          }
       }
 
@@ -151,7 +179,9 @@ public class AnimationManager {
          }
       }
 
-      return new DropAnimation(e, p.name, p.rarity, visual);
+      DropAnimation anim = new DropAnimation(e, name, rarity, visual);
+      anim.inventoryResolved = fromInv || e == null || !e.preferInventory;
+      return anim;
    }
 
    private static Visual fromStack(ItemStack st) {
@@ -208,7 +238,7 @@ public class AnimationManager {
       }
    }
 
-   public void tick(Minecraft mc) {
+   public synchronized void tick(Minecraft mc) {
       if (mc.player != null && mc.level != null || mc.gui.screen() instanceof ConfigScreen) {
          if ((++this.warmTick & 1) == 0 && this.warmIdx < DropCatalog.ALL.size()) {
             DropEntry d = DropCatalog.ALL.get(this.warmIdx++);
@@ -217,30 +247,37 @@ public class AnimationManager {
             }
          }
 
-         Iterator<AnimationManager.Pending> it = this.pending.iterator();
-
-         while (it.hasNext()) {
-            AnimationManager.Pending p = it.next();
-            p.age++;
-            if (this.findInInventory(p) != null || p.age >= MAX_WAIT_TICKS) {
-               it.remove();
-               this.enqueue(this.build(p));
-            }
-         }
-
          long now = System.currentTimeMillis();
          if (this.current != null && this.current.finished(now)) {
             this.current = null;
+         }
+
+         if (this.current != null && !this.current.inventoryResolved) {
+            this.current.invTicksChecked++;
+            ItemStack st = this.findInInventory(this.current.entry, this.current.name);
+            if (st != null) {
+               this.current.visual = fromStack(st);
+               this.current.inventoryResolved = true;
+            } else if (this.current.invTicksChecked >= MAX_WAIT_TICKS) {
+               this.current.inventoryResolved = true;
+            }
          }
 
          if (this.current == null && !this.queue.isEmpty()) {
             this.current = this.queue.poll();
             this.current.startMs = now;
             this.burstStartMs = now;
+            if (!this.current.inventoryResolved) {
+               ItemStack st = this.findInInventory(this.current.entry, this.current.name);
+               if (st != null) {
+                  this.current.visual = fromStack(st);
+                  this.current.inventoryResolved = true;
+               }
+            }
+
             SoundPlayer.play(this.current.rarity);
          }
       } else {
-         this.pending.clear();
          this.queue.clear();
          this.current = null;
          this.burstStartMs = -1L;
@@ -250,10 +287,8 @@ public class AnimationManager {
 
    public void draw(GuiGraphicsExtractor ctx, int w, int h) {
       DropAnimation a = this.current;
-      if (a != null) {
-         if (!a.finished(System.currentTimeMillis())) {
-            a.render(ctx, w, h);
-         }
+      if (a != null && !a.finished(System.currentTimeMillis())) {
+         a.render(ctx, w, h);
       }
    }
 
@@ -262,13 +297,13 @@ public class AnimationManager {
       return r == null ? "" : r.trim();
    }
 
-   private ItemStack findInInventory(AnimationManager.Pending p) {
+   private ItemStack findInInventory(DropEntry entry, String name) {
       Minecraft mc = Minecraft.getInstance();
-      if (mc == null || mc.player == null) {
+      if (mc == null || mc.player == null || name == null) {
          return null;
       } else {
-         String want = p.name.toLowerCase();
-         boolean usePattern = p.entry.pattern != null && !p.entry.generic;
+         String want = name.toLowerCase();
+         boolean usePattern = entry != null && entry.pattern != null && !entry.generic;
 
          for (ItemStack st : mc.player.getInventory().getNonEquipmentItems()) {
             if (st != null && !st.isEmpty()) {
@@ -278,26 +313,13 @@ public class AnimationManager {
                   return st.copy();
                }
 
-               if (usePattern && p.entry.pattern.matcher(n).find()) {
+               if (usePattern && entry.pattern.matcher(n).find()) {
                   return st.copy();
                }
             }
          }
 
          return null;
-      }
-   }
-
-   private static class Pending {
-      final DropEntry entry;
-      final String name;
-      final Rarity rarity;
-      int age;
-
-      Pending(DropEntry e, String n, Rarity r) {
-         this.entry = e;
-         this.name = n;
-         this.rarity = r;
       }
    }
 }

@@ -7,18 +7,23 @@
   "authors": ["Artic", "Calculus"],
   "contact": {
     "homepage": "https://github.com/imCalculus/Animations-in-Action-Hypixel",
-    "sources": "https://github.com/imCalculus/Animations-in-Action-Hypixel"
+    "sources": "https://github.com/imCalculus/Animations-in-Action-Hypixel",
+    "issues": "https://github.com/imCalculus/Animations-in-Action-Hypixel/issues"
   },
   "license": "All-Rights-Reserved",
   "icon": "assets/animationinaction/logo.png",
   "environment": "client",
   "entrypoints": {
-    "client": ["com.artic.aia.AnimationInAction"]
+    "client": ["com.artic.aia.AnimationInAction"],
+    "modmenu": ["com.artic.aia.ModMenuCompat"]
   },
   "depends": {
     "fabricloader": ">=0.19.5",
     "minecraft": "~26.3",
     "java": ">=25",
-    "fabric-api": "*"
+    "fabric-api": ">=0.165.0"
+  },
+  "suggests": {
+    "modmenu": "*"
   }
 }

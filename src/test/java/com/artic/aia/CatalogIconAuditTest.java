@@ -213,7 +213,9 @@ class CatalogIconAuditTest {
          assertTrue(seenNames.add(d.name.toLowerCase()), "Duplicate display name: " + d.name);
          assertFalse(d.fixedRarity, "Drop " + d.id + " must keep AUTO rarity mode (!fixedRarity)");
       }
-      assertEquals(413, DropCatalog.ALL.size(), "Expected 413 deduplicated catalog drops");
+      assertEquals(411, DropCatalog.ALL.size(), "Expected 411 deduplicated catalog drops");
+      assertNull(DropCatalog.byId("catacombs_xp_booster"), "catacombs_xp_booster must be removed");
+      assertNull(DropCatalog.byId("frozen_amalgam"), "frozen_amalgam must be removed");
 
       for (Category cat : Category.values()) {
          if (cat == Category.GENERAL) continue;

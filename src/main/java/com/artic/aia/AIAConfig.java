@@ -1,8 +1,13 @@
 package com.artic.aia;
 
 import java.io.File;
-import java.io.FileWriter;
+import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.OutputStreamWriter;
+import java.io.Writer;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -15,10 +20,13 @@ public final class AIAConfig {
    public static File dir;
    public static File logFile;
    public static boolean master = true;
-   public static boolean flash = true;
+   public static boolean flash = false;
+   public static float flashIntensity = 0.35F;
    public static boolean dim = true;
    public static boolean sound = true;
    public static boolean aboveGui = true;
+   public static boolean escDismiss = true;
+   public static boolean compactHistory = true;
    public static boolean strict = true;
    public static boolean debug = false;
    public static float durationSec = 5.5F;
@@ -62,10 +70,13 @@ public final class AIAConfig {
 
    public static void load() {
       master = Boolean.parseBoolean(get("enabled", "true", "Master switch"));
-      flash = Boolean.parseBoolean(get("screenFlash", "true", "White flashes at the start/end of the animation"));
+      flash = Boolean.parseBoolean(get("screenFlash", "false", "White flashes at the start/end of the animation (off by default for comfort/photosensitivity safety)"));
+      flashIntensity = f(get("flashIntensity", "0.35", "0 - 1 (0% to 100% peak screen flash opacity)"), 0.35F, 0.0F, 1.0F);
       dim = Boolean.parseBoolean(get("dimBackground", "true", "Darken the screen behind the item"));
       sound = Boolean.parseBoolean(get("sound", "true", "Play a sound when an animation starts"));
       aboveGui = Boolean.parseBoolean(get("showOverMenus", "true", "Also draw while a menu/chest GUI is open"));
+      escDismiss = Boolean.parseBoolean(get("escDismissesAnimation", "true", "Press Esc while looting an open chest/menu to clear an active reveal animation first"));
+      compactHistory = Boolean.parseBoolean(get("compactDropHistory", "true", "Combine identical drops obtained within 1 hour into a single counted row (e.g. 30x Cropie)"));
       strict = Boolean.parseBoolean(
          get(
             "strictAntiSpoof",
@@ -87,7 +98,7 @@ public final class AIAConfig {
       put("configVersion", "2");
       queueLimit = Math.round(f(get("queueLimit", "5", "1 - 10"), 5.0F, 1.0F, 10.0F));
       serverFilter = get(
-         "onlyOnServerContaining", "", "Leave empty to work on every server. Example: fakepixel (matches against the server address you joined with)"
+         "onlyOnServerContaining", "", "Leave empty to work on every server. Example: hypixel.net (matches against the server address you joined with)"
       );
       headerRaw = get(
          "dropHeaders",
@@ -123,9 +134,12 @@ public final class AIAConfig {
    public static void save() {
       put("enabled", String.valueOf(master));
       put("screenFlash", String.valueOf(flash));
+      put("flashIntensity", String.valueOf(flashIntensity));
       put("dimBackground", String.valueOf(dim));
       put("sound", String.valueOf(sound));
       put("showOverMenus", String.valueOf(aboveGui));
+      put("escDismissesAnimation", String.valueOf(escDismiss));
+      put("compactDropHistory", String.valueOf(compactHistory));
       put("strictAntiSpoof", String.valueOf(strict));
       put("debugLogChat", String.valueOf(debug));
       put("durationSeconds", String.valueOf(durationSec));
@@ -165,12 +179,23 @@ public final class AIAConfig {
       return headerList;
    }
 
+   private static final long MAX_LOG_BYTES = 2_097_152L;
+
    public static synchronized void log(String line) {
       if (logFile != null) {
-         FileWriter w = null;
+         Writer w = null;
 
          try {
-            w = new FileWriter(logFile, true);
+            if (logFile.isFile() && logFile.length() > MAX_LOG_BYTES) {
+               File rotated = new File(logFile.getParentFile(), "chatlog.old.txt");
+               try {
+                  Files.move(logFile.toPath(), rotated.toPath(), StandardCopyOption.REPLACE_EXISTING);
+               } catch (IOException ignored) {
+                  logFile.delete();
+               }
+            }
+
+            w = new OutputStreamWriter(new FileOutputStream(logFile, true), StandardCharsets.UTF_8);
             w.write(new SimpleDateFormat("HH:mm:ss").format(new Date()) + "  " + line + "\n");
          } catch (IOException ignored) {
          } finally {

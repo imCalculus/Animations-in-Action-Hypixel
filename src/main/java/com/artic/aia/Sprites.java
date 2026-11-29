@@ -2,15 +2,15 @@ package com.artic.aia;
 
 import com.mojang.blaze3d.platform.NativeImage;
 import java.io.InputStream;
-import java.util.HashMap;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
 import net.minecraft.client.Minecraft;
 import net.minecraft.resources.Identifier;
 import net.minecraft.server.packs.resources.Resource;
 
 final class Sprites {
-   private static final Map<String, Sprites.Img> CACHE = new HashMap<>();
+   private static final Map<String, Sprites.Img> CACHE = new ConcurrentHashMap<>();
 
    private Sprites() {
    }
@@ -39,8 +39,13 @@ final class Sprites {
    }
 
    private static Sprites.Img load(String texture) throws Exception {
+      Minecraft mc = Minecraft.getInstance();
+      if (mc == null || mc.getResourceManager() == null) {
+         return null;
+      }
+
       Identifier id = Identifier.fromNamespaceAndPath("minecraft", "textures/item/" + texture + ".png");
-      Optional<Resource> res = Minecraft.getInstance().getResourceManager().getResource(id);
+      Optional<Resource> res = mc.getResourceManager().getResource(id);
       if (!res.isPresent()) {
          return null;
       } else {
